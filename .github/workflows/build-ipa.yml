@@ -3,43 +3,37 @@ name: Build IPA
 on:
   push:
     branches: [main, master]
-  pull_request:
-    branches: [main, master]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout
+      - name: Checkout (sin submodules pesados)
         uses: actions/checkout@v4
         with:
-          submodules: recursive
-          fetch-depth: 0
+          submodules: false
+          fetch-depth: 1
+
+      - name: Init only required submodules
+        run: |
+          git submodule update --init --depth 1 --recursive 2>&1 || true
 
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Cache DerivedData
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Developer/Xcode/DerivedData
+          key: deriveddata-${{ hashFiles('**/*.xcodeproj/project.pbxproj') }}
+          restore-keys: deriveddata-
 
-      - name: Resolve dependencies
+      - name: Build
         run: |
-          if [ -f Podfile ]; then
-            sudo gem install cocoapods
-            pod install
-          fi
-          xcodebuild -resolvePackageDependencies \
-            -workspace a-Shell.xcworkspace \
-            -scheme a-Shell 2>/dev/null || \
-          xcodebuild -resolvePackageDependencies \
-            -project a-Shell.xcodeproj \
-            -scheme a-Shell 2>/dev/null || true
-
-      - name: Build for iOS (no signing)
-        run: |
+          set -o pipefail
           WORKSPACE=$(ls *.xcworkspace 2>/dev/null | head -1)
           if [ -n "$WORKSPACE" ]; then
             BUILD_CMD="-workspace $WORKSPACE"
@@ -58,44 +52,25 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             PRODUCT_NAME="MacOS Term" \
             DEVELOPMENT_TEAM="" \
-            -allowProvisioningUpdates \
             -skipPackagePluginValidation \
-            | xcpretty || true
+            -parallelizeTargets \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            2>&1 | tail -50
 
       - name: Create IPA
         run: |
-          cd build/MacOSTerm.xcarchive/Products/Applications || {
-            echo "Archive Products path not found, trying alternative..."
-            cd build/MacOSTerm.xcarchive/Products/Applications 2>/dev/null || \
-            cd build/MacOSTerm.xcarchive/Products/*/Applications 2>/dev/null || {
-              echo "Looking for .app..."
-              find build -name "*.app" -type d
-              APP_PATH=$(find build -name "*.app" -type d | head -1)
-              if [ -z "$APP_PATH" ]; then
-                echo "No .app found!"
-                exit 1
-              fi
-              APP_DIR=$(dirname "$APP_PATH")
-              cd "$APP_DIR"
-            }
-          }
-
-          mkdir -p /tmp/Payload
-          cp -r *.app /tmp/Payload/
-          cd /tmp
+          APP_PATH=$(find build -name "*.app" -type d | head -1)
+          if [ -z "$APP_PATH" ]; then
+            echo "No .app found"
+            find build -type d -maxdepth 5
+            exit 1
+          fi
+          mkdir -p Payload
+          cp -r "$APP_PATH" Payload/
           zip -r MacOSTerm.ipa Payload
-          mv MacOSTerm.ipa "$GITHUB_WORKSPACE/build/"
-          echo "IPA created successfully!"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: MacOSTerm-IPA
-          path: build/MacOSTerm.ipa
-          if-no-files-found: warn
-
-      - name: Create Release (on tag)
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: build/MacOSTerm.ipa
+          path: MacOSTerm.ipa
