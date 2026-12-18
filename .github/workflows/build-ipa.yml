@@ -11,14 +11,15 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - name: Checkout (sin submodules pesados)
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           submodules: false
           fetch-depth: 1
 
-      - name: Init only required submodules
+      - name: Convert SSH to HTTPS and init submodules
         run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule update --init --depth 1 --recursive 2>&1 || true
 
       - name: Select Xcode
